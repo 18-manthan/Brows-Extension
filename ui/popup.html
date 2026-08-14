@@ -1,0 +1,93 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>MeetTranscript Pro</title>
+<style>
+  body {
+    width: 320px;
+    margin: 0;
+    padding: 16px;
+    box-sizing: border-box;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #f8fafc;
+    color: #172033;
+  }
+  h1 {
+    font-size: 16px;
+    line-height: 1.25;
+    margin: 0 0 10px;
+    color: #111827;
+    letter-spacing: 0;
+  }
+  p {
+    font-size: 12px;
+    color: #475569;
+    line-height: 1.5;
+    margin: 0 0 14px;
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+  }
+  button {
+    flex: 1;
+    min-height: 34px;
+    background: #1d4ed8;
+    color: #ffffff;
+    border: 1px solid #1d4ed8;
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  button:hover {
+    background: #1e40af;
+    border-color: #1e40af;
+  }
+  button.secondary {
+    background: #ffffff;
+    color: #334155;
+    border-color: #cbd5e1;
+  }
+  button.secondary:hover {
+    background: #f1f5f9;
+    border-color: #94a3b8;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #16a34a;
+    box-shadow: 0 0 0 4px rgba(22, 163, 74, 0.14);
+    display: inline-block;
+    margin-right: 8px;
+    flex-shrink: 0;
+  }
+  .status {
+    display: flex;
+    align-items: center;
+    min-height: 32px;
+    margin-bottom: 12px;
+    padding: 8px 10px;
+    border: 1px solid #d9e1ec;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #334155;
+    font-size: 12px;
+    font-weight: 600;
+  }
+</style>
+</head>
+<body>
+  <h1>MeetTranscript Pro</h1>
+  <div class="status"><span class="dot"></span><span id="status">Ready</span></div>
+  <p>Open Google Meet or Microsoft Teams, turn on captions, and the live transcript panel will appear on the right.</p>
+  <div class="row">
+    <button id="open-meet">Open Meet</button>
+    <button id="open-teams" class="secondary">Open Teams</button>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
