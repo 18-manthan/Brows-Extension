@@ -10,7 +10,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return;
 
   if (msg.type === "MTP_SAVE" && tabId != null) {
-    chrome.storage.local.set({ [KEY(tabId)]: msg.transcript || [] });
+    chrome.storage.local.set({ [KEY(tabId)]: msg.transcript || [] }, () => {
+      const error = chrome.runtime.lastError?.message || "";
+      sendResponse({ ok: !error, error });
+    });
+    return true;
   }
 
   if (msg.type === "MTP_GET") {

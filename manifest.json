@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "MeetTranscript Pro",
-  "version": "1.0.0",
+  "name": "Transcript Pro",
+  "version": "1.0.5",
   "description": "Live transcript side panel for Google Meet and Microsoft Teams. Captures captions from accessible DOM only.",
   "permissions": ["storage", "activeTab", "downloads"],
   "optional_permissions": ["tabCapture"],

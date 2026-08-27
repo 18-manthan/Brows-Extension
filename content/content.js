@@ -56,7 +56,7 @@
     if (!text) return false;
     const t = text.trim();
     if (t.length < 2) return false;
-    if (t.length > 600) return false;
+    if (t.length > MAX_CAPTION_TEXT_CHARS) return false;
     const lower = t.toLowerCase();
     for (const b of BLACKLIST) {
       if (lower === b || lower === b + "...") return false;
@@ -73,12 +73,20 @@
   const transcript = [];
   const recentByKey = new Map();
   const MERGE_WINDOW_MS = 3000;
+  const RELATED_CAPTION_WINDOW_MS = 2 * 60 * 1000;
+  const EXACT_DUPLICATE_WINDOW_MS = 15 * 60 * 1000;
+  const SHORT_DUPLICATE_WINDOW_MS = 45 * 1000;
+  const MAX_CAPTION_TEXT_CHARS = 20000;
+  const MAX_TRANSCRIPT_ENTRY_CHARS = 800;
+  const MIN_SPLIT_AT_SENTENCE_CHARS = 220;
+  const RENDERED_TRANSCRIPT_LIMIT = 200;
 
   let captionsAttempted = false;
   let callActive = false;
   let transcriptDownloaded = false;
   let meetingStartedAt = null;
   let localUserName = "";
+  let captionPushCount = 0;
 
   const knownParticipants = new Set();
 
@@ -88,6 +96,166 @@
       .replace(/\s+/g, " ")
       .replace(/[^\w\s]/g, "")
       .trim();
+  }
+
+  function sameSpeaker(a, b) {
+    return normalize(a || "") === normalize(b || "");
+  }
+
+  function duplicateWindowFor(text) {
+    return text.length < 16
+      ? SHORT_DUPLICATE_WINDOW_MS
+      : EXACT_DUPLICATE_WINDOW_MS;
+  }
+
+  function captionsOverlap(a, b) {
+    if (!a || !b) return false;
+    return (
+      a.startsWith(b) ||
+      b.startsWith(a) ||
+      a.includes(b) ||
+      b.includes(a)
+    );
+  }
+
+  function wordKey(word) {
+    if (word.length > 4 && word.endsWith("s")) return word.slice(0, -1);
+    return word;
+  }
+
+  function wordsForCompare(text) {
+    return normalize(text).split(/\s+/).filter(Boolean).map(wordKey);
+  }
+
+  function commonPrefixWordCount(aWords, bWords) {
+    const limit = Math.min(aWords.length, bWords.length);
+    let count = 0;
+
+    while (count < limit && aWords[count] === bWords[count]) {
+      count++;
+    }
+
+    return count;
+  }
+
+  function commonSuffixPrefixWordCount(aWords, bWords) {
+    const limit = Math.min(aWords.length, bWords.length);
+
+    for (let count = Math.min(80, limit); count >= 8; count--) {
+      const aStart = aWords.length - count;
+      let matches = true;
+
+      for (let i = 0; i < count; i++) {
+        if (aWords[aStart + i] !== bWords[i]) {
+          matches = false;
+          break;
+        }
+      }
+
+      if (matches) return count;
+    }
+
+    return 0;
+  }
+
+  function mergeOverlappingCaptionText(existingText, incomingText) {
+    const existingWords = wordsForCompare(existingText);
+    const incomingWords = wordsForCompare(incomingText);
+    const overlap = commonSuffixPrefixWordCount(existingWords, incomingWords);
+
+    if (overlap < 8) return "";
+
+    const incomingOriginalWords = incomingText.split(/\s+/).filter(Boolean);
+    const addition = incomingOriginalWords.slice(overlap).join(" ");
+
+    return addition ? existingText + " " + addition : existingText;
+  }
+
+  function captionsLookLikeSameRevision(a, b) {
+    if (captionsOverlap(a, b)) return true;
+
+    const aWords = wordsForCompare(a);
+    const bWords = wordsForCompare(b);
+    const shorter = Math.min(aWords.length, bWords.length);
+    if (shorter < 8) return false;
+
+    const commonPrefix = commonPrefixWordCount(aWords, bWords);
+    return (
+      (commonPrefix >= 8 &&
+        commonPrefix >= Math.min(12, Math.ceil(shorter * 0.5))) ||
+      commonSuffixPrefixWordCount(aWords, bWords) >= 8
+    );
+  }
+
+  function lastSeenAt(entry) {
+    return entry.updatedAt || entry.timestamp;
+  }
+
+  function findRelatedRecentCaption(speaker, clean, now) {
+    const incomingNorm = normalize(clean);
+
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      const entry = transcript[i];
+      if (now - lastSeenAt(entry) > RELATED_CAPTION_WINDOW_MS) continue;
+      if (!sameSpeaker(entry.speaker, speaker)) continue;
+
+      if (captionsLookLikeSameRevision(normalize(entry.text), incomingNorm)) {
+        return entry;
+      }
+    }
+
+    return null;
+  }
+
+  function pruneRecentCaptionKeys(now) {
+    recentByKey.forEach((entry, key) => {
+      if (now - lastSeenAt(entry) > EXACT_DUPLICATE_WINDOW_MS) {
+        recentByKey.delete(key);
+      }
+    });
+  }
+
+  function splitLongCaptionText(text) {
+    const clean = text.replace(/\s+/g, " ").trim();
+    if (clean.length <= MAX_TRANSCRIPT_ENTRY_CHARS) return [clean];
+
+    const parts = [];
+    const words = clean.split(" ");
+    let current = "";
+
+    for (const word of words) {
+      const next = current ? current + " " + word : word;
+      const canSplitAtSentence =
+        next.length >= MIN_SPLIT_AT_SENTENCE_CHARS && /[.!?]$/.test(word);
+
+      if (
+        current &&
+        next.length > MAX_TRANSCRIPT_ENTRY_CHARS &&
+        current.length >= MIN_SPLIT_AT_SENTENCE_CHARS
+      ) {
+        parts.push(current);
+        current = word;
+      } else {
+        current = next;
+      }
+
+      if (canSplitAtSentence && current.length >= MIN_SPLIT_AT_SENTENCE_CHARS) {
+        parts.push(current);
+        current = "";
+      }
+    }
+
+    if (current) parts.push(current);
+    return parts;
+  }
+
+  function processCaption({ speaker, text }) {
+    const clean = text.replace(/\s+/g, " ").trim();
+    if (!clean || clean.length > MAX_CAPTION_TEXT_CHARS) return;
+
+    splitLongCaptionText(clean).forEach((part) => {
+      pushCaption({ speaker, text: part });
+    });
   }
 
   function getCurrentUserName() {
@@ -229,16 +397,57 @@
     const clean = text.replace(/\s+/g, " ").trim();
     if (!isLikelyCaption(clean)) return;
 
-    const key = (speaker || "") + "|" + normalize(clean);
+    const key = normalize(speaker || "") + "|" + normalize(clean);
     const now = Date.now();
+    captionPushCount++;
+
+    if (captionPushCount % 100 === 0) {
+      pruneRecentCaptionKeys(now);
+    }
 
     const existing = recentByKey.get(key);
-    if (existing && now - existing.timestamp < 30000) return;
+    if (existing && now - lastSeenAt(existing) < duplicateWindowFor(clean)) {
+      existing.updatedAt = now;
+      return;
+    }
+
+    const related = findRelatedRecentCaption(speaker || "", clean, now);
+    if (related) {
+      const relatedNorm = normalize(related.text);
+      const cleanNorm = normalize(clean);
+      const mergedText = mergeOverlappingCaptionText(related.text, clean);
+
+      if (mergedText && mergedText.length > related.text.length) {
+        related.text = mergedText;
+        related.updatedAt = now;
+        recentByKey.set(key, related);
+        renderTranscript();
+        save();
+        return;
+      }
+
+      if (
+        relatedNorm === cleanNorm ||
+        relatedNorm.includes(cleanNorm) ||
+        clean.length <= related.text.length
+      ) {
+        related.updatedAt = now;
+        recentByKey.set(key, related);
+        return;
+      }
+
+      related.text = clean;
+      related.updatedAt = now;
+      recentByKey.set(key, related);
+      renderTranscript();
+      save();
+      return;
+    }
 
     const last = transcript[transcript.length - 1];
     if (
       last &&
-      last.speaker === (speaker || last.speaker) &&
+      sameSpeaker(last.speaker, speaker || last.speaker) &&
       now - last.timestamp < MERGE_WINDOW_MS
     ) {
       const lastNorm = normalize(last.text);
@@ -246,10 +455,13 @@
       if (
         newNorm.startsWith(lastNorm) ||
         lastNorm.startsWith(newNorm) ||
-        newNorm.includes(lastNorm)
+        newNorm.includes(lastNorm) ||
+        captionsLookLikeSameRevision(lastNorm, newNorm)
       ) {
-        last.text = clean.length > last.text.length ? clean : last.text;
-        last.timestamp = now;
+        const mergedText = mergeOverlappingCaptionText(last.text, clean);
+        last.text =
+          mergedText || (clean.length > last.text.length ? clean : last.text);
+        last.updatedAt = now;
         recentByKey.set(key, last);
         renderTranscript();
         save();
@@ -262,6 +474,7 @@
       speaker: speaker || "",
       text: clean,
       timestamp: now,
+      updatedAt: now,
       source: PLATFORM,
     };
     transcript.push(entry);
@@ -271,12 +484,25 @@
   }
 
   let saveTimer = null;
+  function storageTranscript() {
+    return transcript.map((entry) => ({
+      speaker: entry.speaker,
+      text: entry.text,
+      timestamp: entry.timestamp,
+      updatedAt: entry.updatedAt,
+      source: entry.source,
+    }));
+  }
+
   function save() {
     if (saveTimer) return;
     saveTimer = setTimeout(() => {
       saveTimer = null;
       try {
-        chrome.runtime.sendMessage({ type: "MTP_SAVE", transcript });
+        chrome.runtime.sendMessage({ type: "MTP_SAVE", transcript: storageTranscript() }, (res) => {
+          const error = chrome.runtime.lastError?.message || res?.error;
+          if (error) console.warn("MeetTranscript Pro save failed:", error);
+        });
       } catch (_) {}
     }, 1000);
   }
@@ -324,7 +550,12 @@
           .forEach((n) => roots.add(n));
         document
           .querySelectorAll('[data-tid*="caption" i], [class*="caption" i]')
-          .forEach((n) => roots.add(n));
+          .forEach((n) => {
+            const liveRoot = n.closest(
+              '[role="log"], [aria-live="polite"], [aria-live="assertive"]'
+            );
+            roots.add(liveRoot || n.parentElement || n);
+          });
         return [...roots];
       },
       extract(node) {
@@ -368,7 +599,7 @@
     dirtyNodes.forEach((node) => {
       try {
         const items = adapter.extract(node);
-        items.forEach(pushCaption);
+        items.forEach(processCaption);
       } catch (e) {
         /* ignore */
       }
@@ -387,9 +618,7 @@
     roots.forEach((root) => {
       if (observers.has(root)) return;
       const obs = new MutationObserver((muts) => {
-        for (const m of muts) {
-          dirtyNodes.add(m.target.nodeType === 1 ? m.target : root);
-        }
+        if (muts.length) dirtyNodes.add(root);
         scheduleFlush();
       });
       obs.observe(root, {
@@ -526,7 +755,7 @@
           const res = ev.results[i];
           const text = (res[0]?.transcript || "").trim();
           if (!text) continue;
-          if (res.isFinal) pushCaption({ speaker: "You (mic)", text });
+          if (res.isFinal) processCaption({ speaker: "You (mic)", text });
         }
       };
       rec.onerror = (e) => {
@@ -717,7 +946,7 @@
         return;
       }
       empty.style.display = "none";
-      const slice = transcript.slice(-200);
+      const slice = transcript.slice(-RENDERED_TRANSCRIPT_LIMIT);
       listEl.innerHTML = slice
         .map((e) => {
           const t = new Date(e.timestamp).toLocaleTimeString();
